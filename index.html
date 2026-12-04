@@ -312,6 +312,8 @@
     <div class="new-zone">
       <h3 data-i18n="meH">Мої навички та сильні сторони</h3>
       <p data-i18n="meP">Опиши, що в тебе добре виходить, чим захоплюєшся і що маєш у запасі. AI враховуватиме це, коли розбиватиме цілі на кроки — за принципом «підсилюй сильне».</p>
+      <label data-i18n="aiCodeLabel">Код доступу до AI</label>
+      <input type="password" id="aiCode" class="full" autocomplete="off" data-i18n-ph="aiCodePh" placeholder="Без коду гра працює, але без AI" oninput="setAiCode(this.value)">
       <label data-i18n="meStrengthsLabel">Сильні навички та вміння</label>
       <textarea id="meStrengths" rows="3" data-i18n-ph="meStrengthsPh" placeholder="Напр.: добре спілкуюся з людьми, вмію фотографувати, знаю основи бухгалтерії, маю права водія" oninput="onMeInput()"></textarea>
       <label data-i18n="meInterestsLabel">Захоплення та інтереси</label>
@@ -672,6 +674,11 @@ const I18N = {
     confirmRegenSub:'Підкроки вже є. Згенерувати наново?',
     decomposed:'✨ Розбито на підкроки!',
     genericFail:'Не вдалося. Спробуй ще раз.',
+    aiCodeLabel:'Код доступу до AI',
+    aiCodePh:'Без коду гра працює, але без AI',
+    aiNoCode:'Введи код доступу до AI на вкладці «Я».',
+    aiBadCode:'Невірний код доступу до AI.',
+    aiLimit:'Ліміт AI-запитів вичерпано. Спробуй пізніше.',
     howFail:'Не вдалося отримати поради. Спробуй ще раз.',
     confirmDelQuest:'Видалити цю ціль?',
     adviceFirst:'Спершу опиши свої навички вище 🙂',
@@ -801,6 +808,11 @@ const I18N = {
     confirmRegenSub:'Sub-steps already exist. Regenerate?',
     decomposed:'✨ Broken into sub-steps!',
     genericFail:'Something went wrong. Try again.',
+    aiCodeLabel:'AI access code',
+    aiCodePh:'The game works without it, just without AI',
+    aiNoCode:'Enter the AI access code on the "Me" tab.',
+    aiBadCode:'Wrong AI access code.',
+    aiLimit:'AI request limit reached. Try again later.',
     howFail:"Couldn't get advice. Try again.",
     confirmDelQuest:'Delete this goal?',
     adviceFirst:'Describe your skills above first 🙂',
@@ -984,23 +996,48 @@ function renderQuestNode(qid, node){
   return row;
 }
 
-async function genSteps(goal){
-  const res = await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
+/* ================= AI-ПРОКСІ ================= */
+const AI_URL = "https://shlyah-do-mriyi-ai.koval93cam.workers.dev";
+const AI_CODE_KEY = 'sdm_ai_code'; // тільки на цьому пристрої: не в state і не в резервній копії
+let aiCodeMemory = '';
+
+function getAiCode(){
+  try{ return localStorage.getItem(AI_CODE_KEY) || aiCodeMemory; }catch(e){ return aiCodeMemory; }
+}
+function setAiCode(value){
+  aiCodeMemory = value.trim();
+  try{
+    if(aiCodeMemory) localStorage.setItem(AI_CODE_KEY, aiCodeMemory);
+    else localStorage.removeItem(AI_CODE_KEY);
+  }catch(e){}
+}
+// Показуємо причину після того, як виклична функція покаже своє загальне «не вдалося».
+function aiFail(key){
+  setTimeout(()=>toast(t(key)), 0);
+  throw new Error(key);
+}
+async function aiRequest(maxTokens, content){
+  const code = getAiCode();
+  if(!code) aiFail('aiNoCode');
+  const res = await fetch(AI_URL, {
     method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({
-      model:"claude-haiku-4-5-20251001",
-      max_tokens:1000,
-      messages:[{role:"user",content:
+    // encodeURIComponent: заголовок не може містити кирилицю
+    headers:{"Content-Type":"application/json", "X-Access-Code":encodeURIComponent(code)},
+    body:JSON.stringify({ max_tokens:maxTokens, messages:[{role:"user",content:content}] })
+  });
+  if(res.status===401) aiFail('aiBadCode');
+  if(res.status===429) aiFail('aiLimit');
+  if(!res.ok) throw new Error('ai '+res.status);
+  return res.json();
+}
+
+async function genSteps(goal){
+  const data = await aiRequest(1000, 
         `Розбий цю ціль на 4–6 конкретних, дієвих кроків ${langWord()} мовою у реалістичному порядку. Ціль: "${goal}". `+
         `Визнач сферу й контекст цілі з самого її формулювання (це може бути дохід, бізнес, карʼєра, навчання, здоровʼя, особистий проєкт, громадська ініціатива тощо) і дай кроки саме під цю ціль. Кроки мають бути практичні, реалістичні й посильні. `+
         profileHint()+
         `Відповідай ВИКЛЮЧНО валідним JSON-масивом рядків, без пояснень, без markdown. `+
-        `Приклад формату: ["крок один","крок два"]`
-      }]
-    })
-  });
-  const data = await res.json();
+        `Приклад формату: ["крок один","крок два"]`);
   let txt = (data.content||[]).map(i=>i.text||"").join("").trim().replace(/```json|```/g,"").trim();
   const steps = JSON.parse(txt);
   if(!Array.isArray(steps) || steps.length===0) throw new Error("empty");
@@ -1138,18 +1175,12 @@ async function qDecompose(qid,nid){
 }
 
 async function genSubSteps(goalTitle, path, stepText){
-  const res = await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({ model:"claude-haiku-4-5-20251001", max_tokens:1000,
-      messages:[{role:"user",content:
+  const data = await aiRequest(1000, 
         `У межах цілі "${goalTitle}" є крок (шлях: ${path}): "${stepText}". `+
         `Розбий цей крок на 3–5 менших, конкретних, дієвих під-кроків ${langWord()} у реалістичному порядку. Якщо крок уже зовсім дрібний — зроби 2–4 зовсім прості дії. `+
         `Зважай на сферу й контекст цілі — під-кроки мають бути практичні, реалістичні й посильні. `+
         profileHint()+
-        `Відповідай ВИКЛЮЧНО валідним JSON-масивом рядків, без пояснень, без markdown.` }]
-    })
-  });
-  const data=await res.json();
+        `Відповідай ВИКЛЮЧНО валідним JSON-масивом рядків, без пояснень, без markdown.`);
   let txt=(data.content||[]).map(i=>i.text||"").join("").trim().replace(/```json|```/g,"").trim();
   const arr=JSON.parse(txt);
   if(!Array.isArray(arr)||arr.length===0) throw new Error('empty');
@@ -1198,17 +1229,11 @@ async function getAdvice(){
   btn.disabled=true; btn.innerHTML=t('adviceBtnBusy');
   const goals=[...state.quests.map(q=>q.title), ...state.dreams.map(d=>d.title)].slice(0,8).join('; ');
   try{
-    const res=await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model:"claude-haiku-4-5-20251001",max_tokens:700,
-        messages:[{role:"user",content:
+    const data = await aiRequest(700, 
           `Мої сильні сторони та можливості: ${p}. `+
           (goals?`Цілі, над якими я працюю: ${goals}. `:'')+
           `Дай 3–5 конкретних порад ${langWord()}, як спиратися на мої сильні сторони, щоб ефективніше досягати цілей (принцип: підсилюй сильне). `+
-          `Кожна порада — короткий абзац із доречним емодзі на початку. Поверни лише текст порад, без вступу й висновку.`
-        }]})
-    });
-    const data=await res.json();
+          `Кожна порада — короткий абзац із доречним емодзі на початку. Поверни лише текст порад, без вступу й висновку.`);
     const txt=(data.content||[]).map(i=>i.text||"").join("").trim();
     if(txt){ state.me.advice=txt; save(); document.getElementById('adviceBox').textContent=txt; toast(t('adviceReady')); }
     else toast(t('genericFail'));
@@ -1238,16 +1263,10 @@ async function analyzeStrengths(){
   btn.disabled=true; btn.innerHTML=t('quizBtnBusy');
   const answers=qs.map(x=>x[0]+': '+x[1]).join('. ');
   try{
-    const res=await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model:"claude-haiku-4-5-20251001",max_tokens:300,
-        messages:[{role:"user",content:
+    const data = await aiRequest(300, 
           `Людина відповіла на запитання про себе: ${answers}. `+
           `На основі цього визнач 4–6 її сильних сторін і навичок ${langWord()}. `+
-          `Поверни ЛИШЕ перелік через кому, без вступу, без пояснень, без крапки в кінці.`
-        }]})
-    });
-    const data=await res.json();
+          `Поверни ЛИШЕ перелік через кому, без вступу, без пояснень, без крапки в кінці.`);
     const txt=(data.content||[]).map(i=>i.text||"").join("").trim().replace(/^["']|["']$/g,'');
     if(txt){
       suggestedSkills=txt;
@@ -1528,14 +1547,8 @@ async function genChildren(dreamTitle, path, nodeText, isRoot, target, unit){
   const ask = isRoot
     ? `Спершу визнач сферу й контекст цієї мрії з її формулювання (це може бути дохід, бізнес, карʼєра, навчання, здоровʼя, особистий проєкт, громадська ініціатива тощо). Тоді розбий її на 5–7 великих етапів ${langWord()} у РЕАЛІСТИЧНІЙ послідовності — від старту з нуля до досягнення мети: спершу підготовка й основи, далі поступове нарощування та масштабування, і лише на ОСТАННІХ етапах — найбільші та найскладніші кроки. Етапи мають відповідати саме цій мрії.`
     : `Розбий цю ціль на 3–5 менших, конкретніших під-кроків ${langWord()}. Якщо ціль уже зовсім дрібна — зроби 2–4 простих дієвих кроки.`;
-  const res = await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({ model:"claude-haiku-4-5-20251001", max_tokens:1000,
-      messages:[{role:"user",content: ctx+' '+ask+' '+profileHint()+
-        'Відповідай ВИКЛЮЧНО валідним JSON-масивом рядків, без пояснень, без markdown.' }]
-    })
-  });
-  const data=await res.json();
+  const data = await aiRequest(1000, ctx+' '+ask+' '+profileHint()+
+        'Відповідай ВИКЛЮЧНО валідним JSON-масивом рядків, без пояснень, без markdown.');
   let txt=(data.content||[]).map(i=>i.text||"").join("").trim().replace(/```json|```/g,"").trim();
   const arr=JSON.parse(txt);
   if(!Array.isArray(arr)||arr.length===0) throw new Error('empty');
@@ -1558,15 +1571,9 @@ async function breakDream(did){
 let dreamHow = {}; // nodeId -> { text, open, loading }
 
 async function genHowTo(itemText){
-  const res = await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({ model:"claude-haiku-4-5-20251001", max_tokens:600,
-      messages:[{role:"user",content:
+  const data = await aiRequest(600, 
         `Поясни простими словами, ЯК виконати цей пункт — 3–5 конкретних практичних порад ${langWord()}. Враховуй сферу й контекст пункту, поради мають бути реалістичні й посильні. Пункт: "${itemText}". `+
-        `Поверни лише поради (кожна — короткий рядок із доречним емодзі на початку), без вступу й висновку.` }]
-    })
-  });
-  const data=await res.json();
+        `Поверни лише поради (кожна — короткий рядок із доречним емодзі на початку), без вступу й висновку.`);
   const txt=(data.content||[]).map(i=>i.text||"").join("").trim();
   if(!txt) throw new Error('empty');
   return txt;
@@ -1838,19 +1845,13 @@ async function aiCaption(){
   btn.disabled=true; btn.innerHTML='<span class="spin">⏳</span>';
   const pct=Math.min(100,(d.current/d.target)*100).toFixed(0);
   try{
-    const res=await fetch("https://shlyah-do-mriyi-ai.koval93cam.workers.dev",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model:"claude-haiku-4-5-20251001",max_tokens:600,
-        messages:[{role:"user",content:
+    const data = await aiRequest(600, 
           `Напиши теплий, щирий допис ${langWord()} для соцмереж про прогрес до мрії. `+
           `Мрія: "${d.title}". Прогрес: ${fmt(d.current)} з ${fmt(d.target)} ${d.unit} (${pct}%). `+
           (s.subtitle?`Важлива деталь: ${s.subtitle}. `:'')+
           `Врахуй природу мрії: якщо вона про збір коштів чи спільну справу — щиро заклич людей підтримати та поширити допис; якщо це особиста мета — поділись надихаючим прогресом і запроси вболівати за тебе. 3–5 речень, доречні емодзі, до 4 хештегів наприкінці. `+
           (s.contact?`У кінці додай контакт: ${s.contact}. `:'')+
-          `Поверни лише текст допису, без лапок і пояснень.`
-        }]})
-    });
-    const data=await res.json();
+          `Поверни лише текст допису, без лапок і пояснень.`);
     const txt=(data.content||[]).map(i=>i.text||"").join("").trim();
     if(txt) document.getElementById('shCaption').value=txt;
     toast(t('aiCaptionDone'));
@@ -1980,6 +1981,7 @@ function toast(msg, level){
 
 /* ================= СТАРТ ================= */
 (async function init(){
+  document.getElementById('aiCode').value = getAiCode();
   // якщо запущено всередині Telegram — підготувати Mini App
   if(typeof window!=='undefined' && window.Telegram && window.Telegram.WebApp){
     try{ window.Telegram.WebApp.ready(); window.Telegram.WebApp.expand(); }catch(e){}
