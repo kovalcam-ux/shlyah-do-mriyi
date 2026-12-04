@@ -41,6 +41,24 @@
 - AI-функції — через Cloudflare Worker, який проксіює Anthropic API (ключ не зберігається в коді).
 - `.github/workflows/reminder.yml` — щоденне нагадування в Telegram о ~9:00 за Києвом.
 
+## ⚠️ AI зараз не працює (стан на 04.12.2026)
+
+AI-запити повертають `403 {"type":"forbidden","message":"Request not allowed"}`. Це відповідь Anthropic, яку воркер пересилає далі. Решта гри працює.
+
+**Вже перевірено:**
+
+- **Код доступу:** без коду або з невірним воркер відповідає `401`, з правильним запит доходить до Anthropic і отримує `403`.
+- **Ключ:** задано новий `ANTHROPIC_API_KEY`, результат той самий.
+- **Регіон:** `403` і з Варшави, і з Франкфурта (`placement: aws:eu-central-1`, відповідь мала `cf-placement: remote-FRA`).
+
+**Ще не перевірено:**
+
+- чи працює ключ напряму, без Cloudflare (скрипт `test-anthropic-key.js` на ПК, поза репозиторієм);
+- тип ключа, баланс і workspace в консолі Anthropic;
+- чи працював AI до переходу на код доступу.
+
+**Як влаштовано доступ:** код вводиться в грі на вкладці «Навички»; секрети `ACCESS_CODE` і `ANTHROPIC_API_KEY` зберігаються лише в Cloudflare. Ліміти: 30 запитів на годину з IP, 200 на добу. Деплой: `wrangler login`, далі `wrangler deploy` у теці `worker/`.
+
 ## 🚀 Запуск
 
 Сайт хоститься на GitHub Pages: увімкни **Settings → Pages → Deploy from branch → main**, і застосунок буде доступний за адресою `https://kovalcam-ux.github.io/shlyah-do-mriyi/`.
